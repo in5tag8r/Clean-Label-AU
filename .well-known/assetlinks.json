@@ -3,9 +3,9 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
-      "package_name": "app.netlify.mellifluous_starship_8ba365.twa",
+      "package_name": "io.github.in5tag8r.twa",
       "sha256_cert_fingerprints": [
-        "REPLACE_WITH_YOUR_SHA256_FINGERPRINT"
+        "28:9D:CF:39:AE:D7:48:AF:2E:50:9F:45:A4:D3:D2:CC:57:7B:A1:99:97:1B:47:4E:D6:63:42:C1:3E:91:B6:1E"
       ]
     }
   }
