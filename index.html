@@ -1,3 +1,5 @@
+index_6.html
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -420,12 +422,69 @@ const LOOPHOLES = [
 ];
 
 const BRAND_DOSSIERS = {
-  "Streets": { parent: "Unilever Australia", transparency: 42, good: ["Wide availability across chains."], bad: ["Uses 'Frozen Dessert' vegetable-oil formulations.", "Frequent emulsifiers (471) & gums."] },
-  "Coles": { parent: "Coles Group", transparency: 62, good: ["Clear country-of-origin bar labelling."], bad: ["Value meats may use water binders or formed cuts."] },
-  "Dolmio": { parent: "Mars Food Australia", transparency: 60, good: ["No artificial colours in core range."], bad: ["Added sugar, modified starch (1442), citric acid (330)."] },
-  "Mutti": { parent: "Mutti S.p.A.", transparency: 94, good: ["100% tomatoes & salt—zero thickeners or citric acid."], bad: ["Higher price per jar."] },
-  "Chobani": { parent: "Chobani Pty Ltd", transparency: 88, good: ["High-protein strained Greek yoghurt, zero gums in plain."], bad: ["Flavoured pots contain notable added sugar."] },
-  "Arnott's": { parent: "KKR & Co.", transparency: 55, good: ["Clear allergen labelling."], bad: ["Palm oil, refined sugar, and Caramel IV (150d)."] }
+  "Streets": {
+    parent: "Unilever Australia (UK/Netherlands)",
+    auOwned: "0% (Foreign-owned)",
+    auMade: "Mixed (varies by line)",
+    transparency: 42,
+    good: ["Wide availability across chains."],
+    bad: ["Uses 'Frozen Dessert' vegetable-oil formulations.", "Frequent emulsifiers (471) & gums."],
+    controversies: ["2017–2020 enterprise agreement dispute over worker pay & rostering.", "Shrinkflation / recipe changes replacing dairy fat with palm/coconut oil on several lines."]
+  },
+  "Coles": {
+    parent: "Coles Group Ltd (ASX: COL)",
+    auOwned: "Publicly listed (majority AU institutional/retail)",
+    auMade: "Varies by SKU (check origin bar)",
+    transparency: 62,
+    good: ["Clear country-of-origin bar labelling on packaging."],
+    bad: ["Value meats may use water binders or formed cuts."],
+    controversies: ["ACCC 'Down Down' / misleading discount pricing proceedings.", "Senate inquiry scrutiny over supplier margins & home-brand duopoly."]
+  },
+  "Woolworths": {
+    parent: "Woolworths Group Ltd (ASX: WOW)",
+    auOwned: "Publicly listed (majority AU institutional/retail)",
+    auMade: "Varies by SKU (check origin bar)",
+    transparency: 62,
+    good: ["Clear country-of-origin bar labelling."],
+    bad: ["Ultra-processed home-brand lines contain gums & seed oils."],
+    controversies: ["Underpayment remediation program affecting salaried staff.", "ACCC scrutiny over 'Prices Dropped' promotional claims."]
+  },
+  "Dolmio": {
+    parent: "Mars Food Australia (USA, privately held)",
+    auOwned: "0% (Foreign-owned)",
+    auMade: "Made in Australia (Wodonga, VIC) with local/imported ingredients",
+    transparency: 60,
+    good: ["No artificial colours in core range."],
+    bad: ["Added sugar, modified starch (1442), citric acid (330)."],
+    controversies: ["Mars Inc. has faced past global criticism over palm oil/cocoa supply chain transparency."]
+  },
+  "Mutti": {
+    parent: "Mutti S.p.A. (Italy)",
+    auOwned: "0% (Italian family-owned)",
+    auMade: "0% (Made in Italy)",
+    transparency: 94,
+    good: ["100% tomatoes & salt—zero thickeners or citric acid."],
+    bad: ["Higher price per jar."],
+    controversies: ["No major Australian recalls flagged."]
+  },
+  "Chobani": {
+    parent: "Chobani Global Holdings (USA)",
+    auOwned: "0% (Foreign-owned)",
+    auMade: "Made in Australia (Dandenong South, VIC) from mostly AU milk",
+    transparency: 88,
+    good: ["High-protein strained Greek yoghurt, zero gums in plain."],
+    bad: ["Flavoured pots contain notable added sugar."],
+    controversies: ["No major Australian product safety controversies."]
+  },
+  "Arnott's": {
+    parent: "KKR & Co. (USA private equity)",
+    auOwned: "0% (Foreign-owned)",
+    auMade: "Mostly Made in Australia (NSW, QLD, SA) with local/imported ingredients",
+    transparency: 55,
+    good: ["Clear allergen labelling."],
+    bad: ["Palm oil, refined sugar, and Caramel IV (150d)."],
+    controversies: ["2016 'Shapes' recipe backlash before reverting some flavours.", "Sold by Campbell Soup to US private equity firm KKR in 2019."]
+  }
 };
 
 const PRODUCTS = [];
@@ -567,6 +626,7 @@ function buildStoreSearchButtonsHTML(rawQ) {
 
 let liveSearchStatus = "";
 let liveSearchResults = [];
+let searchSeq = 0;
 
 async function searchSupabaseProducts(q, storeKey = state.store) {
   if (!sb) return [];
@@ -595,6 +655,8 @@ async function searchSupabaseProducts(q, storeKey = state.store) {
 }
 
 async function runLiveSearchAU() {
+  const seq = ++searchSeq;
+  clearTimeout(autoSearchTimer);
   const input = document.getElementById("scan-search-input");
   const q = (input ? input.value : state.query).trim();
   state.query = q;
@@ -603,22 +665,29 @@ async function runLiveSearchAU() {
   liveSearchStatus = q
     ? `Searching ${storeLabel(activeStore)} in Supabase...`
     : `Loading ${storeLabel(activeStore)} products from Supabase...`;
-  liveSearchResults = [];
-  updateScanResults(q);
+  const el = document.getElementById("scan-results");
+  if (el) el.innerHTML = buildScanResultsHTML();
 
   const sbMatches = await searchSupabaseProducts(q, activeStore);
+  if (seq !== searchSeq) return;
 
   if (activeStore !== "all" || !q) {
     liveSearchStatus = sbMatches.length
       ? `${sbMatches.length} ${storeLabel(activeStore)} product(s) from Supabase.`
       : `No ${storeLabel(activeStore)} matches in Supabase${q ? ` for "${q}"` : ""}.`;
-    updateScanResults(q);
+    if (el) el.innerHTML = buildScanResultsHTML();
     return;
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
   try {
     const offUrl = `https://au.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=12`;
-    const res = await fetch(offUrl, { headers: { "User-Agent": "ClearLabelAU/1.0" } });
+    const res = await fetch(offUrl, {
+      signal: controller.signal,
+      headers: { "User-Agent": "ClearLabelAU/1.0" }
+    });
+    if (seq !== searchSeq) return;
     if (res.ok) {
       const data = await res.json();
       const seen = new Set(sbMatches.map(r => (r.barcode || "").toLowerCase()).filter(Boolean));
@@ -657,10 +726,18 @@ async function runLiveSearchAU() {
         if (!PRODUCTS.find(x => x.id === lp.id)) PRODUCTS.push(lp);
       });
     }
-  } catch (_) {}
+  } catch (_) {
+    if (seq !== searchSeq) return;
+    liveSearchStatus = `${sbMatches.length} Supabase match(es) (AU database timed out—use store buttons above).`;
+    if (el) el.innerHTML = buildScanResultsHTML();
+    return;
+  } finally {
+    clearTimeout(timer);
+  }
 
+  if (seq !== searchSeq) return;
   liveSearchStatus = `${sbMatches.length} Supabase match(es) + ${liveSearchResults.length} AU database item(s) for "${q}".`;
-  updateScanResults(q);
+  if (el) el.innerHTML = buildScanResultsHTML();
 }
 
 function computeEnergyEngine() {
@@ -835,15 +912,51 @@ function selectStore(key) {
 
 function openBrandModal(brand, ev) {
   if (ev) ev.stopPropagation();
-  const d = BRAND_DOSSIERS[brand] || { parent: "Unverified", transparency: 55, good: ["No recall flagged."], bad: ["Verify back-of-pack ingredients."] };
+  const cleanBrand = String(brand || "Unknown Brand").trim();
+  const d = BRAND_DOSSIERS[cleanBrand] || {
+    parent: "Not yet profiled — tap lookup below",
+    auOwned: "Unverified",
+    auMade: "Unverified (check pack bar)",
+    transparency: null,
+    good: ["No local notes saved yet."],
+    bad: ["Verify back-of-pack ingredients and origin bar."],
+    controversies: ["No local findings saved yet — use the research links below."]
+  };
+
+  const qOwner = encodeURIComponent(`${cleanBrand} Australia parent company owner Australian owned percent`);
+  const qDodgy = encodeURIComponent(`${cleanBrand} Australia ACCC fine controversy recall bad practices`);
+  const qRecall = encodeURIComponent(`site:foodstandards.gov.au "${cleanBrand}" recall`);
+
   document.getElementById("brand-modal-body").innerHTML = `
     <div class="row" style="margin-bottom:8px;">
-      <div class="modal-title">${brand}</div>
+      <div class="modal-title">${cleanBrand}</div>
       <button class="btn btn-outline btn-sm" onclick="closeBrandModal()">Close</button>
     </div>
-    <div class="prod-meta" style="margin-bottom:10px;">Parent: <strong>${d.parent}</strong> · Transparency: <strong>${d.transparency}/100</strong></div>
+
+    <div class="item-box" style="margin-top:0; margin-bottom:10px; background:#f8fafc;">
+      <div class="item-desc" style="margin:0; line-height:1.6;">
+        <strong>Parent Owner:</strong> ${d.parent}<br/>
+        <strong>AU Owned:</strong> ${d.auOwned}<br/>
+        <strong>AU Made:</strong> ${d.auMade}
+        ${d.transparency != null ? `<br/><strong>Transparency Score:</strong> ${d.transparency}/100` : ""}
+      </div>
+    </div>
+
     <div class="item-box good"><div class="item-title">The Good</div><div class="item-desc">${d.good.join(" ")}</div></div>
-    <div class="item-box bad"><div class="item-title">The Bad & Watchouts</div><div class="item-desc">${d.bad.join(" ")}</div></div>
+    <div class="item-box bad"><div class="item-title">Ingredient & Label Watchouts</div><div class="item-desc">${d.bad.join(" ")}</div></div>
+    <div class="item-box warn">
+      <div class="item-title">Past Controversies & Findings</div>
+      <div class="item-desc">${d.controversies.join(" ")}</div>
+    </div>
+
+    <div style="margin-top:12px;">
+      <div class="prod-meta" style="font-weight:700; color:var(--text); margin-bottom:6px;">Check Live Public Records:</div>
+      <div style="display:flex; flex-direction:column; gap:6px;">
+        <a class="btn btn-outline btn-sm btn-block" style="text-decoration:none;" href="https://www.google.com/search?q=${qOwner}" target="_blank" rel="noopener">Who owns ${cleanBrand}? (% AU Owned) ↗</a>
+        <a class="btn btn-outline btn-sm btn-block" style="text-decoration:none;" href="https://www.google.com/search?q=${qDodgy}" target="_blank" rel="noopener">ACCC Fines, Controversies & Bad Practices ↗</a>
+        <a class="btn btn-outline btn-sm btn-block" style="text-decoration:none;" href="https://www.google.com/search?q=${qRecall}" target="_blank" rel="noopener">FSANZ Australian Food Recalls ↗</a>
+      </div>
+    </div>
   `;
   document.getElementById("brand-modal").classList.remove("hidden");
 }
@@ -1044,7 +1157,7 @@ function updateScanResults(val) {
   clearTimeout(autoSearchTimer);
   const trimmed = val.trim();
   if (trimmed.length >= 2) {
-    autoSearchTimer = setTimeout(() => runLiveSearchAU(), 450);
+    autoSearchTimer = setTimeout(() => runLiveSearchAU(), 800);
   }
 }
 
@@ -1492,3 +1605,5 @@ if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App
 </script>
 </body>
 </html>
+
+Displaying index_6.html.
