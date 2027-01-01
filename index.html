@@ -60,7 +60,6 @@
       background: #f8fafc; border: 1px solid var(--border); border-radius: 999px;
       padding: 6px 12px; font-size: 13px; font-weight: 700; color: var(--text); cursor: pointer;
     }
-    .store-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
 
     .content { flex: 1; padding: 14px 14px calc(104px + env(safe-area-inset-bottom)); overflow-y: auto; }
     .card {
@@ -190,12 +189,6 @@
       border-radius: 20px 20px 0 0; padding: 18px; max-height: 88vh; overflow-y: auto;
     }
     .modal-title { font-size: 17px; font-weight: 800; }
-    .store-opt {
-      width: 100%; text-align: left; padding: 12px 14px; border: 1px solid var(--border);
-      border-radius: 12px; background: var(--card); margin-bottom: 8px;
-      font-weight: 700; font-size: 14px; cursor: pointer; display: flex; justify-content: space-between;
-    }
-    .store-opt.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-dark); }
     .strike { text-decoration: line-through; color: var(--muted); }
     .hidden { display: none !important; }
     .chart-wrap { width: 100%; overflow: hidden; margin-top: 8px; }
@@ -209,16 +202,9 @@
 <div class="app">
   <header class="header">
     <div class="logo">ClearLabel <span>AU</span></div>
-    <div style="display:flex; gap:6px; align-items:center;">
-      <button class="store-pill" onclick="openAuthModal()" id="auth-btn">
-        <span id="auth-label">Sign In</span>
-      </button>
-      <button class="store-pill" onclick="openStoreModal()">
-        <span class="store-dot"></span>
-        <span id="current-store-label">All</span>
-        <span style="opacity:.6;">▾</span>
-      </button>
-    </div>
+    <button class="store-pill" onclick="openAuthModal()" id="auth-btn">
+      <span id="auth-label">Sign In</span>
+    </button>
   </header>
 
   <main class="content" id="main-content"></main>
@@ -233,19 +219,6 @@
     </button>
     <button class="nav-btn" id="tab-ref" onclick="switchTab('ref')"><span class="nav-icon">📘</span><span>Guide</span></button>
   </nav>
-</div>
-
-<!-- Store Modal -->
-<div class="modal-bg hidden" id="store-modal" onclick="if(event.target===this) closeStoreModal()">
-  <div class="modal">
-    <div class="row" style="margin-bottom:12px;">
-      <div class="modal-title">Select Search Scope</div>
-      <button class="btn btn-outline btn-sm" onclick="closeStoreModal()">Close</button>
-    </div>
-    <button class="btn btn-primary btn-block" style="margin-bottom:10px;" onclick="detectLocation()">📍 Use My Location (GPS)</button>
-    <div id="gps-status" class="prod-meta" style="margin-bottom:10px;"></div>
-    <div id="store-options"></div>
-  </div>
 </div>
 
 <!-- Brand Dossier Modal -->
@@ -338,9 +311,9 @@
 </div>
 
 <script>
-const STORES = ["All", "Coles", "ALDI", "Woolworths"];
+const TAB_ORDER = ["scan", "meals", "trend", "list", "ref"];
 const STORE_FILTERS = [
-  { key: "all", label: "All" },
+  { key: "all", label: "Everywhere" },
   { key: "coles", label: "Coles" },
   { key: "aldi", label: "ALDI" },
   { key: "woolworths", label: "Woolworths" }
@@ -370,7 +343,7 @@ function storeLabel(key) {
   if (k === "coles") return "Coles";
   if (k === "aldi") return "ALDI";
   if (k === "woolworths") return "Woolworths";
-  return "All";
+  return "Everywhere";
 }
 
 function formatPriceBadge(p) {
@@ -697,7 +670,6 @@ function computeEnergyEngine() {
   const bmr = Math.round(10 * latestKg + 6.25 * p.heightCm - 5 * p.age + (p.sex === "female" ? -161 : 5));
   const formulaTdee = Math.round(bmr * p.activity);
 
-  // Anchor EMA directly to the first logged weight so initial entry never reads as a gain
   const alpha = 0.25;
   let trend = null;
   const series = sortedW.map(w => {
@@ -706,7 +678,6 @@ function computeEnergyEngine() {
   });
   const currentTrend = series.length ? series[series.length - 1].trend : latestKg;
 
-  // 7-day rolling delta using closest weigh-in ~7 days ago (fallback to earliest in window)
   let anchorEntry = series[0];
   let bestDiff = Infinity;
   for (const pt of series) {
@@ -724,11 +695,10 @@ function computeEnergyEngine() {
   const goalDeltaKcal = Math.round((goalWeekly * 7700) / 7);
   const formulaTargetKcal = Math.max(1200, formulaTdee + goalDeltaKcal);
 
-  // Weekly auto-adjustment suggestion based on 7-day trend vs target pace
   let suggestedDeltaKcal = 0;
   let weeklyStatus = "On track";
   if (series.length >= 2) {
-    const paceGap = delta7dKg - goalWeekly; // positive => losing slower / gaining
+    const paceGap = delta7dKg - goalWeekly;
     if (paceGap > 0.25) {
       suggestedDeltaKcal = -150;
       weeklyStatus = delta7dKg > 0.05 ? "Weight rose / stalled" : "Slower than goal";
@@ -746,21 +716,9 @@ function computeEnergyEngine() {
   const canApplyWeekly = daysSinceAdjust >= 7;
 
   return {
-    baselineKg,
-    latestKg,
-    currentTrend,
-    delta7dKg,
-    windowDays,
-    series,
-    formulaTdee,
-    estTdee: formulaTdee,
-    formulaTargetKcal,
-    targetKcal,
-    suggestedDeltaKcal,
-    weeklyStatus,
-    canApplyWeekly,
-    daysSinceAdjust,
-    hasCustom,
+    baselineKg, latestKg, currentTrend, delta7dKg, windowDays, series,
+    formulaTdee, estTdee: formulaTdee, formulaTargetKcal, targetKcal,
+    suggestedDeltaKcal, weeklyStatus, canApplyWeekly, daysSinceAdjust, hasCustom,
     mode: hasCustom ? "Weekly-adjusted / custom" : "Formula estimate"
   };
 }
@@ -803,7 +761,6 @@ function buildTrendSVG(series) {
 }
 
 function scoreClass(s) { return s >= 75 ? "good" : s >= 45 ? "warn" : "bad"; }
-function hasMacros(p) { return p && p.macros100g && p.macros100g.kcal != null; }
 function macroStrip(m) {
   if (!m) return "";
   return `
@@ -851,6 +808,13 @@ function addProductToShoppingList(prodId, ev) {
   saveStorage(); updateListBadge(); render();
 }
 
+function deleteShoppingItem(id) {
+  state.shoppingList = state.shoppingList.filter(i => i.id !== id);
+  saveStorage();
+  updateListBadge();
+  render();
+}
+
 function addManualShoppingItem(name) {
   const s = normalizeStoreKey(state.store);
   const ex = state.shoppingList.find(i => i.name.toLowerCase() === name.toLowerCase() && normalizeStoreKey(i.store) === s);
@@ -859,31 +823,12 @@ function addManualShoppingItem(name) {
   saveStorage(); updateListBadge(); render();
 }
 
-function openStoreModal() {
-  document.getElementById("gps-status").textContent = "";
-  document.getElementById("store-options").innerHTML = STORE_FILTERS.map(s => `
-    <button class="store-opt ${normalizeStoreKey(state.store)===s.key?'active':''}" onclick="selectStore('${s.key}')">
-      <span>${s.label}</span><span>${normalizeStoreKey(state.store)===s.key?'✓ Active':''}</span>
-    </button>
-  `).join("");
-  document.getElementById("store-modal").classList.remove("hidden");
-}
-function closeStoreModal() { document.getElementById("store-modal").classList.add("hidden"); }
 function selectStore(key) {
   state.store = normalizeStoreKey(key);
   saveStorage();
-  closeStoreModal();
+  // Re-render immediately so the tapped store chip turns active right away
+  render();
   runLiveSearchAU();
-}
-function detectLocation() {
-  const status = document.getElementById("gps-status");
-  if (!navigator.geolocation) { status.textContent = "GPS unavailable."; return; }
-  status.textContent = "Checking location...";
-  navigator.geolocation.getCurrentPosition(
-    () => selectStore("coles"),
-    () => { status.textContent = "Location blocked; choose a store above."; },
-    { timeout: 6000 }
-  );
 }
 
 function openBrandModal(brand, ev) {
@@ -1007,7 +952,6 @@ function updateProfile(fromFormulaChange) {
 }
 
 function render() {
-  document.getElementById("current-store-label").textContent = storeLabel(state.store);
   updateListBadge();
   const main = document.getElementById("main-content");
   if (state.tab === "scan") state.selectedProductId ? renderDetail(main) : renderScanHome(main);
@@ -1103,9 +1047,10 @@ function updateScanResults(val) {
 }
 
 function renderScanHome(main) {
+  const activeKey = normalizeStoreKey(state.store);
   main.innerHTML = `
-    <div class="chips">
-      ${STORE_FILTERS.map(s => `<button class="chip ${normalizeStoreKey(state.store)===s.key?'active':''}" onclick="selectStore('${s.key}')">${s.label}</button>`).join("")}
+    <div class="chips" id="store-chips">
+      ${STORE_FILTERS.map(s => `<button type="button" class="chip ${activeKey===s.key?'active':''}" onclick="selectStore('${s.key}')">${s.label}</button>`).join("")}
     </div>
     <div class="search-wrap">
       <input class="input" id="scan-search-input" value="${state.query}" placeholder="Search e.g. beef sausages..." oninput="updateScanResults(this.value);" onkeydown="if(event.key==='Enter') runLiveSearchAU();" />
@@ -1337,17 +1282,21 @@ function renderShoppingList(main) {
         <button class="btn btn-primary" onclick="const v=document.getElementById('sl-input').value.trim(); if(v) addManualShoppingItem(v);">Add</button>
       </div>
     </div>
+    ${state.shoppingList.length === 0 ? `<div class="card" style="text-align:center;"><div class="prod-meta">Your shopping list is empty.</div></div>` : ""}
     ${state.shoppingList.map(i => `
       <div class="card" style="padding:10px 12px; margin-bottom:8px;">
         <div class="row">
-          <label style="display:flex; gap:8px; align-items:center; flex:1; cursor:pointer;">
+          <label style="display:flex; gap:8px; align-items:center; flex:1; cursor:pointer; min-width:0;">
             <input type="checkbox" ${i.checked?'checked':''} onchange="const x=state.shoppingList.find(a=>a.id==='${i.id}'); if(x){x.checked=this.checked; saveStorage(); render();}" />
-            <div>
+            <div style="min-width:0;">
               <div class="${i.checked?'strike':''}" style="font-weight:700; font-size:14px;">${i.name}</div>
               <div class="prod-meta">${storeLabel(i.store)} · ${formatPriceBadge(i)}</div>
             </div>
           </label>
-          <span class="prod-meta">x${i.qty}</span>
+          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+            <span class="prod-meta">x${i.qty}</span>
+            <button type="button" class="btn btn-outline btn-sm" style="color:var(--bad); border-color:#fecaca;" onclick="deleteShoppingItem('${i.id}')" title="Delete item">✕</button>
+          </div>
         </div>
       </div>
     `).join("")}
@@ -1367,13 +1316,42 @@ function renderReference(main) {
   `;
 }
 
+// --- Swipe Between Tabs ---
+let touchStartX = 0;
+let touchStartY = 0;
+let touchIgnore = false;
+const mainEl = document.getElementById("main-content");
+mainEl.addEventListener("touchstart", (e) => {
+  if (!e.touches || !e.touches.length) return;
+  const tag = (e.target.tagName || "").toLowerCase();
+  touchIgnore = !!(e.target.closest(".chips") || tag === "input" || tag === "select" || tag === "textarea");
+  touchStartX = e.touches[0].clientX;
+  touchStartY = e.touches[0].clientY;
+}, { passive: true });
+mainEl.addEventListener("touchend", (e) => {
+  if (touchIgnore || !e.changedTouches || !e.changedTouches.length) return;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  const dy = e.changedTouches[0].clientY - touchStartY;
+  if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+  const idx = TAB_ORDER.indexOf(state.tab);
+  if (dx < 0 && idx < TAB_ORDER.length - 1) switchTab(TAB_ORDER[idx + 1]);
+  else if (dx > 0 && idx > 0) switchTab(TAB_ORDER[idx - 1]);
+}, { passive: true });
+
 loadStorage();
 render();
 
 // --- Supabase Cloud Sync ---
 const SUPABASE_URL = "https://aolzcozuhfkzxxjxdqcu.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_lolgEkVYmSIVRja4p-AQbg_HfzqPBc0";
-const sb = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+const isCapacitor = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+const APP_REDIRECT_URL = "com.clearlabelau.app://login-callback";
+
+const sb = window.supabase
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { flowType: "pkce" }
+    })
+  : null;
 let currentUser = null;
 
 function openAuthModal() {
@@ -1395,7 +1373,10 @@ async function handleSendMagicLink() {
   if (!email) { status.textContent = "Please enter your email."; return; }
   if (!sb) { status.textContent = "Supabase client failed to load."; return; }
   status.textContent = "Sending magic link...";
-  const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: `${window.location.origin}${window.location.pathname}` } });
+  const redirectTo = isCapacitor
+    ? APP_REDIRECT_URL
+    : `${window.location.origin}${window.location.pathname}`;
+  const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: redirectTo } });
   status.textContent = error ? "Error: " + error.message : "Check your email and tap the sign-in link!";
 }
 async function handleSignOut() { if (sb) await sb.auth.signOut(); currentUser = null; updateAuthUI(); closeAuthModal(); }
@@ -1442,6 +1423,29 @@ if (sb) {
     currentUser = session ? session.user : null;
     updateAuthUI();
     if (currentUser) await pullCloudState(currentUser.id);
+  });
+}
+
+async function handleAuthDeepLink(rawUrl) {
+  if (!sb || !rawUrl || !rawUrl.includes("login-callback")) return;
+  try {
+    const url = new URL(rawUrl);
+    const code = url.searchParams.get("code");
+    if (code) {
+      await sb.auth.exchangeCodeForSession(code);
+      closeAuthModal();
+    }
+  } catch (e) {
+    console.error("Deep link error:", e);
+  }
+}
+
+if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App) {
+  window.Capacitor.Plugins.App.addListener("appUrlOpen", (event) => {
+    handleAuthDeepLink(event.url);
+  });
+  window.Capacitor.Plugins.App.getLaunchUrl().then((res) => {
+    if (res && res.url) handleAuthDeepLink(res.url);
   });
 }
 </script>
