@@ -617,6 +617,7 @@ function buildStoreSearchButtonsHTML(rawQ) {
         <a class="btn btn-sm" style="background:#178841; color:#fff; text-decoration:none; flex:1; min-width:95px;" href="https://www.woolworths.com.au/shop/search/products?searchTerm=${enc}" target="_blank" rel="noopener">Woolworths ↗</a>
         <a class="btn btn-sm" style="background:#e01a22; color:#fff; text-decoration:none; flex:1; min-width:95px;" href="https://www.coles.com.au/search/products?q=${enc}" target="_blank" rel="noopener">Coles ↗</a>
         <a class="btn btn-sm" style="background:#00205b; color:#fff; text-decoration:none; flex:1; min-width:95px;" href="https://www.aldi.com.au/results?q=${enc}" target="_blank" rel="noopener">ALDI ↗</a>
+        <a class="btn btn-sm" style="background:#334155; color:#fff; text-decoration:none; flex:1; min-width:125px;" href="https://www.danmurphys.com.au/search?searchTerm=${enc}" target="_blank" rel="noopener">Dan Murphy's ↗</a>
       </div>
     </div>
   `;
@@ -706,32 +707,50 @@ function mapOffProducts(rawList, seenBarcodes, sourceTag, storeKey) {
 async function fetchOffSearch(baseHost, q, pageSize, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    // Try Open Food Facts v2 search API first (better indexing), then legacy /cgi/search.pl
-    const v2Url = `${baseHost}/api/v2/search?search_terms=${encodeURIComponent(q)}&page_size=${pageSize}&fields=code,product_name,product_name_en,generic_name,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
-    let products = [];
-    try {
-      const r2 = await fetch(v2Url, { signal: controller.signal });
-      if (r2.ok) {
-        const d2 = await r2.json();
-        if (Array.isArray(d2.products)) products = d2.products;
-      }
-    } catch (_) {}
-    if (products.length >= 6) return products;
+  const fields = "code,product_name,product_name_en,generic_name,categories,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group";
+  const hosts = [baseHost];
+  if (baseHost.includes("openfoodfacts.org") && !baseHost.includes("openbeautyfacts")) {
+    hosts.push("https://world.openfoodfacts.org");
+  }
+  hosts.push("https://world.openproductsfacts.org");
 
-    const cgiUrl = `${baseHost}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=${pageSize}&fields=code,product_name,product_name_en,generic_name,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
-    const res = await fetch(cgiUrl, { signal: controller.signal });
-    if (!res.ok) return products;
-    const data = await res.json();
-    const cgiList = Array.isArray(data.products) ? data.products : [];
-    const seen = new Set(products.map(p => String((p && p.code) || "").toLowerCase()).filter(Boolean));
-    for (const p of cgiList) {
+  const mergeProducts = (target, seen, list) => {
+    for (const p of (list || [])) {
       const k = String((p && p.code) || "").toLowerCase();
       if (!k || !seen.has(k)) {
         if (k) seen.add(k);
-        products.push(p);
+        target.push(p);
       }
     }
+  };
+
+  try {
+    const products = [];
+    const seen = new Set();
+
+    for (const h of hosts) {
+      const v2Url = `${h}/api/v2/search?search_terms=${encodeURIComponent(q)}&page_size=${pageSize}&fields=${fields}`;
+      try {
+        const r2 = await fetch(v2Url, { signal: controller.signal });
+        if (r2.ok) {
+          const d2 = await r2.json();
+          if (Array.isArray(d2.products)) mergeProducts(products, seen, d2.products);
+        }
+      } catch (_) {}
+      if (products.length >= 12) break;
+    }
+
+    if (products.length < 6) {
+      const cgiUrl = `${baseHost}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=${pageSize}&fields=${fields}`;
+      try {
+        const res = await fetch(cgiUrl, { signal: controller.signal });
+        if (res.ok) {
+          const data = await res.json();
+          mergeProducts(products, seen, data.products);
+        }
+      } catch (_) {}
+    }
+
     return products;
   } catch (_) {
     return [];
@@ -739,6 +758,14 @@ async function fetchOffSearch(baseHost, q, pageSize, timeoutMs) {
     clearTimeout(timer);
   }
 }
+
+const DRINK_SPIRIT_FALLBACKS = [
+  { id: "drk-vodka-std", barcode: "", name: "Vodka 40% ABV (Unbranded / Bottle Shop)", brand: "Unbranded / Store", store: "other", category: "Drinks & Spirits", price_aud: null, unit_price: null, ingredientsText: "Water, distilled grain/potato alcohol (40% alc./vol.)", score: 45, macros100g: { kcal: 231, protein: 0.0, carbs: 0.0, fat: 0.0, fibre: 0.0 }, additives: [], origins: [], watchouts: ["Alcohol (40% ABV) — no sugar or carbs, no additives in pure spirits."], swapIds: [], isLive: true, sourceScope: "world" },
+  { id: "drk-vodka-soda", barcode: "", name: "Vodka Soda & Lime (Unbranded / RTD)", brand: "Unbranded / Store", store: "other", category: "Drinks & Spirits", price_aud: null, unit_price: null, ingredientsText: "Sparkling water, vodka, natural lime extract", score: 62, macros100g: { kcal: 64, protein: 0.0, carbs: 0.2, fat: 0.0, fibre: 0.0 }, additives: [], origins: [], watchouts: ["Check canned RTDs for added sweeteners or citric acid."], swapIds: [], isLive: true, sourceScope: "au" },
+  { id: "drk-gin-std", barcode: "", name: "Dry Gin 37.5–40% ABV (Unbranded / Bottle Shop)", brand: "Unbranded / Store", store: "other", category: "Drinks & Spirits", price_aud: null, unit_price: null, ingredientsText: "Water, neutral grain spirit, botanicals (juniper)", score: 45, macros100g: { kcal: 220, protein: 0.0, carbs: 0.0, fat: 0.0, fibre: 0.0 }, additives: [], origins: [], watchouts: ["Alcohol — check tonic mixers for high sugar."], swapIds: [], isLive: true, sourceScope: "world" },
+  { id: "drk-tequila-blanco", barcode: "", name: "Tequila Blanco / Silver (Unbranded / Bottle Shop)", brand: "Unbranded / Store", store: "other", category: "Drinks & Spirits", price_aud: null, unit_price: null, ingredientsText: "100% blue agave distillate, water", score: 52, macros100g: { kcal: 231, protein: 0.0, carbs: 0.0, fat: 0.0, fibre: 0.0 }, additives: [], origins: [], watchouts: ["Look for 100% agave rather than mixto."], swapIds: [], isLive: true, sourceScope: "world" },
+  { id: "drk-sparkling-water", barcode: "", name: "Sparkling Mineral Water (Unbranded)", brand: "Unbranded / Store", store: "other", category: "Drinks & Spirits", price_aud: null, unit_price: null, ingredientsText: "Carbonated mineral water", score: 98, macros100g: { kcal: 0, protein: 0.0, carbs: 0.0, fat: 0.0, fibre: 0.0 }, additives: [], origins: [], watchouts: [], swapIds: [], isLive: true, sourceScope: "au" }
+];
 
 const UNBRANDED_FOOD_FALLBACKS = [
   { id: "unb-white-bread", barcode: "", name: "White Bread Loaf (Unbranded / Bakery)", brand: "Unbranded / Store", store: "other", category: "Unbranded / Whole Food", price_aud: null, unit_price: null, ingredientsText: "Wheat flour, water, yeast, salt", score: 72, macros100g: { kcal: 265, protein: 9.0, carbs: 49.0, fat: 3.2, fibre: 2.7 }, additives: [], origins: [], watchouts: [], swapIds: [], isLive: true, sourceScope: "au" },
@@ -753,7 +780,7 @@ async function fetchOffUnbranded(baseHost, q, pageSize, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const url = `${baseHost}/api/v2/search?search_terms=${encodeURIComponent(q)}&brands_tags_contains=none&page_size=${pageSize}&fields=code,product_name,product_name_en,generic_name,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
+    const url = `${baseHost}/api/v2/search?search_terms=${encodeURIComponent(q)}&brands_tags_contains=none&page_size=${pageSize}&fields=code,product_name,product_name_en,generic_name,categories,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) return [];
     const data = await res.json();
@@ -771,7 +798,7 @@ async function fetchOffBrandBatch(baseHost, brands, pageSizePerBrand, timeoutMs)
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const url = `${baseHost}/api/v2/search?brands_tags=${encodeURIComponent(b)}&page_size=${pageSizePerBrand}&fields=code,product_name,product_name_en,generic_name,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
+        const url = `${baseHost}/api/v2/search?brands_tags=${encodeURIComponent(b)}&page_size=${pageSizePerBrand}&fields=code,product_name,product_name_en,generic_name,categories,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
         const res = await fetch(url, { signal: controller.signal });
         if (!res.ok) return [];
         const data = await res.json();
@@ -867,7 +894,7 @@ async function runLiveSearchAU() {
   const worldMapped = mapOffProducts([...worldRaw, ...unbWorldRaw, ...brandRaw], seenBarcodes, "world", "world");
 
   const tokens = tokenizeQuery(q);
-  const localUnbranded = UNBRANDED_FOOD_FALLBACKS.filter(item => {
+  const localUnbranded = [...UNBRANDED_FOOD_FALLBACKS, ...DRINK_SPIRIT_FALLBACKS].filter(item => {
     const hay = normSearch(`${item.name} ${item.brand} ${item.category} ${item.ingredientsText}`);
     return tokens.some(t => hay.includes(t));
   });
