@@ -351,6 +351,12 @@ function todayISO() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function daysBetweenISO(a, b) {
+  const da = new Date(a + "T00:00:00Z").getTime();
+  const db = new Date(b + "T00:00:00Z").getTime();
+  return Math.round((db - da) / 86400000);
+}
+
 function normalizeStoreKey(s) {
   const v = String(s || "all").trim().toLowerCase();
   if (v === "woolies" || v === "woolworths") return "woolworths";
@@ -389,7 +395,9 @@ let state = {
     activity: 1.55,
     goalKgPerWeek: -0.5,
     macroSplit: "balanced",
-    customKcalTarget: null
+    customKcalTarget: null,
+    lastWeeklyAdjustDate: null,
+    lastWeeklyAdjustDelta: 0
   },
   weights: [
     { date: "2026-12-16", kg: 95.8 },
@@ -516,7 +524,8 @@ function computeMacroTargets(targetKcal, splitKey) {
     protein: Math.round((targetKcal * s.p) / 4),
     carbs: Math.round((targetKcal * s.c) / 4),
     fat: Math.round((targetKcal * s.f) / 9),
-    label: s.label
+    label: s.label,
+    pctLabel: `${Math.round(s.p*100)}P / ${Math.round(s.c*100)}C / ${Math.round(s.f*100)}F`
   };
 }
 
@@ -623,7 +632,6 @@ async function runLiveSearchAU() {
 
   const sbMatches = await searchSupabaseProducts(q, activeStore);
 
-  // Strict store rule: Coles, ALDI, and Woolworths ONLY return rows from that store.
   if (activeStore !== "all" || !q) {
     liveSearchStatus = sbMatches.length
       ? `${sbMatches.length} ${storeLabel(activeStore)} product(s) from Supabase.`
@@ -632,7 +640,6 @@ async function runLiveSearchAU() {
     return;
   }
 
-  // 'All' scope: also check Open Food Facts Australia for extra items (no price).
   try {
     const offUrl = `https://au.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=12`;
     const res = await fetch(offUrl, { headers: { "User-Agent": "ClearLabelAU/1.0" } });
@@ -682,44 +689,105 @@ async function runLiveSearchAU() {
 
 function computeEnergyEngine() {
   const sortedW = [...state.weights].sort((a, b) => a.date.localeCompare(b.date));
+  const baselineKg = sortedW.length ? sortedW[0].kg : 95;
   const latestKg = sortedW.length ? sortedW[sortedW.length - 1].kg : 95;
+  const latestDate = sortedW.length ? sortedW[sortedW.length - 1].date : todayISO();
+
   const p = state.profile;
   const bmr = Math.round(10 * latestKg + 6.25 * p.heightCm - 5 * p.age + (p.sex === "female" ? -161 : 5));
   const formulaTdee = Math.round(bmr * p.activity);
+
+  // Anchor EMA directly to the first logged weight so initial entry never reads as a gain
   const alpha = 0.25;
   let trend = null;
   const series = sortedW.map(w => {
     trend = trend === null ? w.kg : alpha * w.kg + (1 - alpha) * trend;
     return { date: w.date, raw: w.kg, trend: +trend.toFixed(2) };
   });
-  const goalDelta = Math.round((Number(p.goalKgPerWeek) * 7700) / 7);
-  const formulaTargetKcal = Math.max(1200, formulaTdee + goalDelta);
+  const currentTrend = series.length ? series[series.length - 1].trend : latestKg;
+
+  // 7-day rolling delta using closest weigh-in ~7 days ago (fallback to earliest in window)
+  let anchorEntry = series[0];
+  let bestDiff = Infinity;
+  for (const pt of series) {
+    const daysAgo = daysBetweenISO(pt.date, latestDate);
+    if (daysAgo >= 5 && daysAgo <= 10) {
+      const diff = Math.abs(daysAgo - 7);
+      if (diff < bestDiff) { bestDiff = diff; anchorEntry = pt; }
+    }
+  }
+  const windowDays = anchorEntry ? Math.max(1, daysBetweenISO(anchorEntry.date, latestDate)) : 7;
+  const deltaWindowKg = anchorEntry ? +(currentTrend - anchorEntry.trend).toFixed(2) : 0;
+  const delta7dKg = +(deltaWindowKg * (7 / windowDays)).toFixed(2);
+
+  const goalWeekly = Number(p.goalKgPerWeek) || 0;
+  const goalDeltaKcal = Math.round((goalWeekly * 7700) / 7);
+  const formulaTargetKcal = Math.max(1200, formulaTdee + goalDeltaKcal);
+
+  // Weekly auto-adjustment suggestion based on 7-day trend vs target pace
+  let suggestedDeltaKcal = 0;
+  let weeklyStatus = "On track";
+  if (series.length >= 2) {
+    const paceGap = delta7dKg - goalWeekly; // positive => losing slower / gaining
+    if (paceGap > 0.25) {
+      suggestedDeltaKcal = -150;
+      weeklyStatus = delta7dKg > 0.05 ? "Weight rose / stalled" : "Slower than goal";
+    } else if (paceGap < -0.35) {
+      suggestedDeltaKcal = 150;
+      weeklyStatus = "Dropping faster than goal";
+    }
+  }
+
   const hasCustom = p.customKcalTarget != null && Number(p.customKcalTarget) >= 1000;
-  const targetKcal = hasCustom ? Math.round(Number(p.customKcalTarget)) : formulaTargetKcal;
+  const baseKcal = hasCustom ? Math.round(Number(p.customKcalTarget)) : formulaTargetKcal;
+  const targetKcal = Math.max(1200, baseKcal);
+
+  const daysSinceAdjust = p.lastWeeklyAdjustDate ? daysBetweenISO(p.lastWeeklyAdjustDate, todayISO()) : 999;
+  const canApplyWeekly = daysSinceAdjust >= 7;
+
   return {
+    baselineKg,
     latestKg,
-    currentTrend: series.length ? series[series.length - 1].trend : latestKg,
+    currentTrend,
+    delta7dKg,
+    windowDays,
     series,
     formulaTdee,
     estTdee: formulaTdee,
     formulaTargetKcal,
     targetKcal,
+    suggestedDeltaKcal,
+    weeklyStatus,
+    canApplyWeekly,
+    daysSinceAdjust,
     hasCustom,
-    mode: hasCustom ? "Custom daily target" : "Formula estimate"
+    mode: hasCustom ? "Weekly-adjusted / custom" : "Formula estimate"
   };
+}
+
+function applyWeeklyAdjustment() {
+  const e = computeEnergyEngine();
+  const nextKcal = Math.max(1200, e.targetKcal + e.suggestedDeltaKcal);
+  state.profile.customKcalTarget = nextKcal;
+  state.profile.lastWeeklyAdjustDate = todayISO();
+  state.profile.lastWeeklyAdjustDelta = e.suggestedDeltaKcal;
+  saveStorage();
+  render();
 }
 
 function buildTrendSVG(series) {
   if (series.length < 2) return `<div class="prod-meta" style="padding:14px 0; text-align:center;">Log at least 2 weigh-ins to draw your trend line.</div>`;
-  const w = 380, h = 135, pad = 22;
+  const w = 380, h = 140, pad = 24;
   const all = series.flatMap(d => [d.raw, d.trend]);
-  const min = Math.min(...all) - 0.4;
-  const max = Math.max(...all) + 0.4;
-  const range = Math.max(0.5, max - min);
+  const min = Math.min(...all) - 0.15;
+  const max = Math.max(...all) + 0.15;
+  const range = Math.max(0.3, max - min);
   const xAt = i => pad + (i / (series.length - 1)) * (w - pad * 2);
   const yAt = v => h - pad - ((v - min) / range) * (h - pad * 2);
   const trendPath = series.map((d, i) => `${i === 0 ? "M" : "L"} ${xAt(i).toFixed(1)} ${yAt(d.trend).toFixed(1)}`).join(" ");
   const rawDots = series.map((d, i) => `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(d.raw).toFixed(1)}" r="3.5" fill="#94a3b8" />`).join("");
+  const firstLabel = `${series[0].date.slice(5)} (${series[0].raw}kg)`;
+  const lastLabel = `${series[series.length - 1].date.slice(5)} (${series[series.length - 1].trend}kg)`;
   return `
     <div class="chart-wrap">
       <svg viewBox="0 0 ${w} ${h}" style="width:100%; height:auto; display:block;">
@@ -727,6 +795,8 @@ function buildTrendSVG(series) {
         <line x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}" stroke="#e2e8f0" />
         ${rawDots}
         <path d="${trendPath}" fill="none" stroke="#0f766e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+        <text x="${pad}" y="${h - 5}" font-size="10" fill="#64748b">${firstLabel}</text>
+        <text x="${w - pad}" y="${h - 5}" font-size="10" fill="#0f766e" text-anchor="end">${lastLabel}</text>
       </svg>
     </div>
   `;
@@ -908,6 +978,12 @@ function logWeight() {
   upsertWeightCloud(date, kg);
 }
 
+function setMacroSplit(splitKey) {
+  state.profile.macroSplit = splitKey;
+  saveStorage();
+  render();
+}
+
 function updateProfile(fromFormulaChange) {
   const ageEl = document.getElementById("p-age");
   const heightEl = document.getElementById("p-height");
@@ -927,11 +1003,6 @@ function updateProfile(fromFormulaChange) {
     const val = customEl.value.trim();
     state.profile.customKcalTarget = val !== "" && Number(val) >= 1000 ? Math.round(Number(val)) : null;
   }
-  saveStorage(); render();
-}
-
-function setCustomKcal(val) {
-  state.profile.customKcalTarget = val == null ? null : Math.round(Number(val));
   saveStorage(); render();
 }
 
@@ -1102,16 +1173,16 @@ function renderMeals(main) {
     <div class="card hero-card">
       <div class="row">
         <div>
-          <div class="prod-meta">${mTarget.label} · ${e.mode}</div>
+          <div class="prod-meta">${mTarget.label} (${mTarget.pctLabel}) · ${e.mode}</div>
           <div style="font-size:26px; font-weight:900;">${tot.kcal} <span style="font-size:15px; font-weight:600; opacity:0.85;">/ ${e.targetKcal} kcal</span></div>
         </div>
         <div style="text-align:right;"><div class="prod-meta">Left today</div><div style="font-size:20px; font-weight:900;">${remKcal}</div></div>
       </div>
       <div class="bar-bg" style="background:rgba(255,255,255,0.22); margin-top:10px;"><div class="bar-fill" style="width:${pct}%; background:#fff;"></div></div>
       <div class="hero-grid">
-        <div class="hero-stat"><div class="val">${remP > 0 ? remP + "g" : "Done"}</div><div class="lbl">Protein left</div></div>
-        <div class="hero-stat"><div class="val">${remC > 0 ? remC + "g" : "Done"}</div><div class="lbl">Carbs left</div></div>
-        <div class="hero-stat"><div class="val">${remF > 0 ? remF + "g" : "Done"}</div><div class="lbl">Fat left</div></div>
+        <div class="hero-stat"><div class="val">${remP > 0 ? remP + "g" : "Done"}</div><div class="lbl">Protein / ${mTarget.protein}g</div></div>
+        <div class="hero-stat"><div class="val">${remC > 0 ? remC + "g" : "Done"}</div><div class="lbl">Carbs / ${mTarget.carbs}g</div></div>
+        <div class="hero-stat"><div class="val">${remF > 0 ? remF + "g" : "Done"}</div><div class="lbl">Fat / ${mTarget.fat}g</div></div>
       </div>
     </div>
     ${suggestions.length ? `<div class="card"><div class="section-h">💡 Fits What You Have Left</div>${suggestions.map(s => `<div class="item-box good"><div class="row"><div><div class="item-title">${s.name}</div><div class="prod-meta">${s.kcal} kcal · ${s.tag}</div></div><button class="btn btn-primary btn-sm" onclick="state.meals.unshift({id:'m-'+Date.now(),date:'${today}',slot:'Snack',name:'${s.name.replace(/'/g,"")}',grams:null,kcal:${s.kcal},protein:${s.protein},carbs:${s.carbs},fat:${s.fat}}); saveStorage(); render();">+ Log</button></div></div>`).join("")}</div>` : ""}
@@ -1135,16 +1206,66 @@ function renderMeals(main) {
 
 function renderTrend(main) {
   const e = computeEnergyEngine();
+  const splitKey = state.profile.macroSplit || "balanced";
+  const mTarget = computeMacroTargets(e.targetKcal, splitKey);
+  const deltaSign = e.delta7dKg > 0 ? "+" : "";
+  const adjSign = e.suggestedDeltaKcal > 0 ? "+" : "";
+  const adjBadge = e.suggestedDeltaKcal < 0 ? "badge-warn" : e.suggestedDeltaKcal > 0 ? "badge-good" : "badge-muted";
+
   main.innerHTML = `
     <div class="card hero-card">
-      <div class="prod-meta">${e.mode}</div>
+      <div class="row">
+        <div class="prod-meta">${e.mode}</div>
+        <span class="badge badge-muted" style="background:rgba(255,255,255,0.2); color:#fff;">Start: ${e.baselineKg} kg</span>
+      </div>
       <div class="hero-grid" style="margin-top:8px;">
         <div class="hero-stat"><div class="val">${e.currentTrend}</div><div class="lbl">Trend (kg)</div></div>
         <div class="hero-stat"><div class="val">${e.estTdee}</div><div class="lbl">Est. TDEE</div></div>
         <div class="hero-stat"><div class="val">${e.targetKcal}</div><div class="lbl">Daily Target</div></div>
       </div>
+      <div class="macro-grid" style="margin-top:10px;">
+        <div class="macro-cell"><div class="macro-val">${mTarget.protein}g</div><div class="macro-lbl">Protein</div></div>
+        <div class="macro-cell"><div class="macro-val">${mTarget.carbs}g</div><div class="macro-lbl">Carbs</div></div>
+        <div class="macro-cell"><div class="macro-val">${mTarget.fat}g</div><div class="macro-lbl">Fat</div></div>
+        <div class="macro-cell"><div class="macro-val">${deltaSign}${e.delta7dKg}</div><div class="macro-lbl">7d kg</div></div>
+      </div>
     </div>
-    <div class="card"><div class="section-h"><span>Weight Trend</span><span class="badge badge-good">${state.weights.length} weigh-ins</span></div>${buildTrendSVG(e.series)}</div>
+
+    <div class="card">
+      <div class="section-h">
+        <span>Macro Split Preset</span>
+        <span class="badge badge-good">${mTarget.pctLabel}</span>
+      </div>
+      <div class="chips" style="margin-bottom:0;">
+        ${Object.entries(MACRO_SPLITS).map(([k, v]) => `
+          <button class="chip ${splitKey===k?'active':''}" onclick="setMacroSplit('${k}')">${v.label}</button>
+        `).join("")}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="section-h">
+        <span>Weekly (7-Day) Auto-Adjust</span>
+        <span class="badge ${adjBadge}">${e.weeklyStatus}</span>
+      </div>
+      <div class="item-desc" style="margin-bottom:10px;">
+        7-day trend delta: <strong>${deltaSign}${e.delta7dKg} kg</strong> (over ${e.windowDays}d) vs goal <strong>${state.profile.goalKgPerWeek} kg/wk</strong>.
+        Recommended adjustment: <strong>${adjSign}${e.suggestedDeltaKcal} kcal/day</strong>.
+        ${state.profile.lastWeeklyAdjustDate ? `<br/><span class="prod-meta">Last applied: ${state.profile.lastWeeklyAdjustDate} (${state.profile.lastWeeklyAdjustDelta > 0 ? "+" : ""}${state.profile.lastWeeklyAdjustDelta} kcal)</span>` : ""}
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button class="btn btn-primary" style="flex:1;" onclick="applyWeeklyAdjustment()">
+          ${e.canApplyWeekly ? "Apply 7-Day Adjustment" : `Apply Anyway (${7 - e.daysSinceAdjust}d left)`}
+        </button>
+        <button class="btn btn-outline" onclick="updateProfile(true)">Reset Formula</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="section-h"><span>Weight Trend</span><span class="badge badge-good">${state.weights.length} weigh-ins</span></div>
+      ${buildTrendSVG(e.series)}
+    </div>
+
     <div class="card">
       <div class="section-h">Log Weigh-In</div>
       <div class="form-2col">
@@ -1152,6 +1273,50 @@ function renderTrend(main) {
         <input class="input" type="number" step="0.1" id="w-input" placeholder="Weight (kg)" />
       </div>
       <button class="btn btn-primary btn-block" onclick="logWeight()">Save Weight</button>
+    </div>
+
+    <div class="card">
+      <div class="section-h">Targets & Formula</div>
+      <div class="form-2col">
+        <div>
+          <span class="form-lbl">Sex</span>
+          <select id="p-sex" onchange="updateProfile(true)">
+            <option value="male" ${state.profile.sex==="male"?"selected":""}>Male</option>
+            <option value="female" ${state.profile.sex==="female"?"selected":""}>Female</option>
+          </select>
+        </div>
+        <div>
+          <span class="form-lbl">Activity</span>
+          <select id="p-act" onchange="updateProfile(true)">
+            <option value="1.2" ${Number(state.profile.activity)===1.2?"selected":""}>Sedentary (1.2)</option>
+            <option value="1.375" ${Number(state.profile.activity)===1.375?"selected":""}>Light (1.38)</option>
+            <option value="1.55" ${Number(state.profile.activity)===1.55?"selected":""}>Moderate (1.55)</option>
+            <option value="1.725" ${Number(state.profile.activity)===1.725?"selected":""}>Active (1.73)</option>
+          </select>
+        </div>
+        <div>
+          <span class="form-lbl">Age</span>
+          <input class="input" type="number" id="p-age" value="${state.profile.age}" onchange="updateProfile(true)" />
+        </div>
+        <div>
+          <span class="form-lbl">Height (cm)</span>
+          <input class="input" type="number" id="p-height" value="${state.profile.heightCm}" onchange="updateProfile(true)" />
+        </div>
+        <div>
+          <span class="form-lbl">Goal (kg / week)</span>
+          <select id="p-goal" onchange="updateProfile(true)">
+            <option value="-1.0" ${Number(state.profile.goalKgPerWeek)===-1?"selected":""}>-1.0 kg/wk</option>
+            <option value="-0.5" ${Number(state.profile.goalKgPerWeek)===-0.5?"selected":""}>-0.5 kg/wk</option>
+            <option value="-0.25" ${Number(state.profile.goalKgPerWeek)===-0.25?"selected":""}>-0.25 kg/wk</option>
+            <option value="0" ${Number(state.profile.goalKgPerWeek)===0?"selected":""}>Maintain (0)</option>
+            <option value="0.25" ${Number(state.profile.goalKgPerWeek)===0.25?"selected":""}>+0.25 kg/wk</option>
+          </select>
+        </div>
+        <div>
+          <span class="form-lbl">Override Target (kcal)</span>
+          <input class="input" type="number" id="p-custom-kcal" value="${state.profile.customKcalTarget || ""}" placeholder="Auto" onchange="updateProfile(false)" />
+        </div>
+      </div>
     </div>
   `;
 }
