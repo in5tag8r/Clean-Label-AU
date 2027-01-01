@@ -245,11 +245,17 @@
       <div>
         <div class="form-lbl">Category</div>
         <select id="add-category">
-          <option value="Dairy & Frozen">Dairy & Frozen</option>
-          <option value="Meat & Deli">Meat & Deli</option>
-          <option value="Pasta Sauce">Pasta Sauce</option>
-          <option value="Biscuits">Biscuits</option>
+          <option value="Dairy & Frozen">Dairy &amp; Frozen</option>
+          <option value="Meat & Deli">Meat &amp; Deli</option>
+          <option value="Pantry & Sauces">Pantry &amp; Sauces</option>
+          <option value="Bread & Bakery">Bread &amp; Bakery</option>
+          <option value="Fruit & Veg">Fruit &amp; Veg</option>
+          <option value="Cereal & Breakfast">Cereal &amp; Breakfast</option>
+          <option value="Chips & Biscuits">Chips &amp; Biscuits</option>
           <option value="Snacks">Snacks</option>
+          <option value="Drinks">Drinks</option>
+          <option value="Fast Food & Takeaway">Fast Food &amp; Takeaway</option>
+          <option value="Other">Other</option>
         </select>
       </div>
     </div>
@@ -293,10 +299,14 @@
       <button class="btn btn-outline btn-sm" onclick="closeAuthModal()">Close</button>
     </div>
     <div id="auth-signed-out">
-      <div class="prod-meta" style="margin-bottom:10px;">Sign in with a magic link to save your meals, weight trend, and shopping list across devices and share new foods with the community catalog.</div>
+      <div class="prod-meta" style="margin-bottom:10px;">Sign in with your email and password (no email rate limits), or send a magic link as a backup.</div>
       <div class="form-lbl">Email address</div>
-      <input class="input" type="email" id="auth-email" placeholder="you@example.com" style="margin-bottom:10px;" />
-      <button class="btn btn-primary btn-block" onclick="handleSendMagicLink()">Send Magic Link</button>
+      <input class="input" type="email" id="auth-email" placeholder="you@example.com" style="margin-bottom:8px;" />
+      <div class="form-lbl">Password</div>
+      <input class="input" type="password" id="auth-password" placeholder="Your password" style="margin-bottom:10px;" />
+      <button class="btn btn-primary btn-block" style="margin-bottom:8px;" onclick="handlePasswordSignIn()">Sign In with Password</button>
+      <button class="btn btn-outline btn-block" style="margin-bottom:8px;" onclick="handlePasswordSignUp()">Create Account</button>
+      <button class="btn btn-soft btn-block" onclick="handleSendMagicLink()">Send Magic Link Instead</button>
     </div>
     <div id="auth-signed-in" class="hidden">
       <div class="item-box good" style="margin-bottom:12px;">
@@ -372,14 +382,7 @@ let state = {
     lastWeeklyAdjustDate: null,
     lastWeeklyAdjustDelta: 0
   },
-  weights: [
-    { date: "2026-12-16", kg: 95.8 },
-    { date: "2026-12-19", kg: 95.5 },
-    { date: "2026-12-22", kg: 95.7 },
-    { date: "2026-12-25", kg: 95.3 },
-    { date: "2026-12-28", kg: 95.1 },
-    { date: "2026-12-30", kg: 95.0 }
-  ],
+  weights: [],
   meals: [
     { id: "m-1", date: todayISO(), slot: "Breakfast", name: "Plain Greek Yoghurt 907g", grams: 200, kcal: 146, protein: 20.6, carbs: 7.4, fat: 3.4 },
     { id: "m-2", date: todayISO(), slot: "Dinner", name: "Grass-Fed Whole Rump Steak", grams: 220, kcal: 396, protein: 55.0, carbs: 0.0, fat: 18.0 }
@@ -662,8 +665,8 @@ async function runLiveSearchAU() {
 
 function computeEnergyEngine() {
   const sortedW = [...state.weights].sort((a, b) => a.date.localeCompare(b.date));
-  const baselineKg = sortedW.length ? sortedW[0].kg : 95;
-  const latestKg = sortedW.length ? sortedW[sortedW.length - 1].kg : 95;
+  const baselineKg = sortedW.length ? sortedW[0].kg : 0;
+  const latestKg = sortedW.length ? sortedW[sortedW.length - 1].kg : 0;
   const latestDate = sortedW.length ? sortedW[sortedW.length - 1].date : todayISO();
 
   const p = state.profile;
@@ -826,7 +829,6 @@ function addManualShoppingItem(name) {
 function selectStore(key) {
   state.store = normalizeStoreKey(key);
   saveStorage();
-  // Re-render immediately so the tapped store chip turns active right away
   render();
   runLiveSearchAU();
 }
@@ -1379,6 +1381,38 @@ async function handleSendMagicLink() {
   const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: redirectTo } });
   status.textContent = error ? "Error: " + error.message : "Check your email and tap the sign-in link!";
 }
+async function handlePasswordSignIn() {
+  const status = document.getElementById("auth-status");
+  const email = document.getElementById("auth-email").value.trim();
+  const password = document.getElementById("auth-password").value;
+  if (!email || !password) { status.textContent = "Please enter both your email and password."; return; }
+  if (!sb) { status.textContent = "Supabase client failed to load."; return; }
+  status.textContent = "Signing in...";
+  const { error } = await sb.auth.signInWithPassword({ email, password });
+  if (error) {
+    status.textContent = "Error: " + error.message;
+  } else {
+    status.textContent = "Signed in!";
+    closeAuthModal();
+  }
+}
+async function handlePasswordSignUp() {
+  const status = document.getElementById("auth-status");
+  const email = document.getElementById("auth-email").value.trim();
+  const password = document.getElementById("auth-password").value;
+  if (!email || !password) { status.textContent = "Enter an email and password (6+ characters) to create an account."; return; }
+  if (!sb) { status.textContent = "Supabase client failed to load."; return; }
+  status.textContent = "Creating account...";
+  const { data, error } = await sb.auth.signUp({ email, password });
+  if (error) {
+    status.textContent = "Error: " + error.message;
+  } else if (data && data.session) {
+    status.textContent = "Account created and signed in!";
+    closeAuthModal();
+  } else {
+    status.textContent = "Account created! Check your email to confirm, or auto-confirm it in Supabase.";
+  }
+}
 async function handleSignOut() { if (sb) await sb.auth.signOut(); currentUser = null; updateAuthUI(); closeAuthModal(); }
 async function manualCloudSync() { if (!currentUser) return; await pullCloudState(currentUser.id); }
 
@@ -1389,7 +1423,7 @@ async function pullCloudState(userId) {
     sb.from("weights").select("logged_date, kg").eq("user_id", userId).order("logged_date"),
     sb.from("meals").select("*").eq("user_id", userId).order("created_at", { ascending: false }).limit(200)
   ]);
-  if (wRes.data && wRes.data.length) state.weights = wRes.data.map(r => ({ date: r.logged_date, kg: Number(r.kg) }));
+  if (wRes.data) state.weights = wRes.data.map(r => ({ date: r.logged_date, kg: Number(r.kg) }));
   if (mRes.data && mRes.data.length) state.meals = mRes.data.map(r => ({ id: r.id, date: r.logged_date, slot: r.slot, name: r.name, grams: r.grams, kcal: r.kcal, protein: r.protein, carbs: r.carbs, fat: r.fat }));
   saveStorage();
   render();
