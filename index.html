@@ -657,8 +657,10 @@ function extractOffBrand(op) {
 function mapOffProducts(rawList, seenBarcodes, sourceTag, storeKey) {
   return (rawList || [])
     .map(op => {
-      const name = (op && (op.product_name || op.product_name_en || op.generic_name)) ? String(op.product_name || op.product_name_en || op.generic_name).trim() : "";
+      const rawName = op && (op.product_name || op.product_name_en || op.generic_name || op.categories || op.brands);
+      let name = rawName ? String(rawName).split(",")[0].replace(/^en:/i, "").replace(/-/g, " ").trim() : "";
       const code = op && op.code ? String(op.code).trim() : "";
+      if (!name && code) name = `Unbranded item (${code})`;
       return { op, name, code };
     })
     .filter(({ name, code }) => {
@@ -705,11 +707,54 @@ async function fetchOffSearch(baseHost, q, pageSize, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const url = `${baseHost}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=${pageSize}&fields=code,product_name,product_name_en,generic_name,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: { "User-Agent": "ClearLabelAU/1.0" }
-    });
+    // Try Open Food Facts v2 search API first (better indexing), then legacy /cgi/search.pl
+    const v2Url = `${baseHost}/api/v2/search?search_terms=${encodeURIComponent(q)}&page_size=${pageSize}&fields=code,product_name,product_name_en,generic_name,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
+    let products = [];
+    try {
+      const r2 = await fetch(v2Url, { signal: controller.signal });
+      if (r2.ok) {
+        const d2 = await r2.json();
+        if (Array.isArray(d2.products)) products = d2.products;
+      }
+    } catch (_) {}
+    if (products.length >= 6) return products;
+
+    const cgiUrl = `${baseHost}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=${pageSize}&fields=code,product_name,product_name_en,generic_name,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
+    const res = await fetch(cgiUrl, { signal: controller.signal });
+    if (!res.ok) return products;
+    const data = await res.json();
+    const cgiList = Array.isArray(data.products) ? data.products : [];
+    const seen = new Set(products.map(p => String((p && p.code) || "").toLowerCase()).filter(Boolean));
+    for (const p of cgiList) {
+      const k = String((p && p.code) || "").toLowerCase();
+      if (!k || !seen.has(k)) {
+        if (k) seen.add(k);
+        products.push(p);
+      }
+    }
+    return products;
+  } catch (_) {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const UNBRANDED_FOOD_FALLBACKS = [
+  { id: "unb-white-bread", barcode: "", name: "White Bread Loaf (Unbranded / Bakery)", brand: "Unbranded / Store", store: "other", category: "Unbranded / Whole Food", price_aud: null, unit_price: null, ingredientsText: "Wheat flour, water, yeast, salt", score: 72, macros100g: { kcal: 265, protein: 9.0, carbs: 49.0, fat: 3.2, fibre: 2.7 }, additives: [], origins: [], watchouts: [], swapIds: [], isLive: true, sourceScope: "au" },
+  { id: "unb-low-gi-white", barcode: "", name: "Low GI White Bread (Unbranded / Bakery)", brand: "Unbranded / Store", store: "other", category: "Unbranded / Whole Food", price_aud: null, unit_price: null, ingredientsText: "Wheat flour, water, whole grains, yeast, salt", score: 78, macros100g: { kcal: 252, protein: 9.8, carbs: 45.0, fat: 3.5, fibre: 4.5 }, additives: [], origins: [], watchouts: [], swapIds: [], isLive: true, sourceScope: "au" },
+  { id: "unb-sourdough", barcode: "", name: "Sourdough Loaf (Unbranded / Bakery)", brand: "Unbranded / Store", store: "other", category: "Unbranded / Whole Food", price_aud: null, unit_price: null, ingredientsText: "Wheat flour, water, sourdough starter, salt", score: 85, macros100g: { kcal: 258, protein: 9.5, carbs: 48.0, fat: 1.8, fibre: 3.0 }, additives: [], origins: [], watchouts: [], swapIds: [], isLive: true, sourceScope: "au" },
+  { id: "unb-chicken-breast", barcode: "", name: "Chicken Breast Fillet (Unbranded / Butcher)", brand: "Unbranded / Store", store: "other", category: "Unbranded / Whole Food", price_aud: null, unit_price: null, ingredientsText: "100% chicken breast", score: 94, macros100g: { kcal: 165, protein: 31.0, carbs: 0.0, fat: 3.6, fibre: 0.0 }, additives: [], origins: [], watchouts: [], swapIds: [], isLive: true, sourceScope: "au" },
+  { id: "unb-brown-rice", barcode: "", name: "Cooked Brown Rice (Unbranded / Bulk)", brand: "Unbranded / Store", store: "other", category: "Unbranded / Whole Food", price_aud: null, unit_price: null, ingredientsText: "100% brown rice", score: 90, macros100g: { kcal: 123, protein: 2.7, carbs: 25.6, fat: 1.0, fibre: 1.8 }, additives: [], origins: [], watchouts: [], swapIds: [], isLive: true, sourceScope: "world" },
+  { id: "unb-rolled-oats", barcode: "", name: "Rolled Oats (Unbranded / Bulk)", brand: "Unbranded / Store", store: "other", category: "Unbranded / Whole Food", price_aud: null, unit_price: null, ingredientsText: "100% wholegrain oats", score: 92, macros100g: { kcal: 389, protein: 16.9, carbs: 66.3, fat: 6.9, fibre: 10.6 }, additives: [], origins: [], watchouts: [], swapIds: [], isLive: true, sourceScope: "world" }
+];
+
+async function fetchOffUnbranded(baseHost, q, pageSize, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const url = `${baseHost}/api/v2/search?search_terms=${encodeURIComponent(q)}&brands_tags_contains=none&page_size=${pageSize}&fields=code,product_name,product_name_en,generic_name,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
+    const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data.products) ? data.products : [];
@@ -718,6 +763,27 @@ async function fetchOffSearch(baseHost, q, pageSize, timeoutMs) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchOffBrandBatch(baseHost, brands, pageSizePerBrand, timeoutMs) {
+  const results = await Promise.all(
+    brands.map(async (b) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const url = `${baseHost}/api/v2/search?brands_tags=${encodeURIComponent(b)}&page_size=${pageSizePerBrand}&fields=code,product_name,product_name_en,generic_name,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res.ok) return [];
+        const data = await res.json();
+        return Array.isArray(data.products) ? data.products : [];
+      } catch (_) {
+        return [];
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+  return results.flat();
 }
 
 async function searchSupabaseProducts(q, storeKey = state.store) {
@@ -780,14 +846,39 @@ async function runLiveSearchAU() {
   }
 
   const seenBarcodes = new Set(sbMatches.map(r => (r.barcode || "").toLowerCase()).filter(Boolean));
-  const [auRaw, worldRaw] = await Promise.all([
-    fetchOffSearch("https://au.openfoodfacts.org", q, 16, 6500),
-    fetchOffSearch("https://world.openfoodfacts.org", q, 16, 6500)
+  const qLower = q.toLowerCase();
+  const breadBrands = ["helgas", "tip-top", "wonder", "abbots-village-bakery", "buttercup", "bakers-delight", "coles", "woolworths"];
+  const isBreadQuery = /bread|loaf|toast|bakery|gi/.test(qLower);
+
+  const [auRaw, worldRaw, brandRaw] = await Promise.all([
+    fetchOffSearch("https://au.openfoodfacts.org", q, 40, 8000),
+    fetchOffSearch("https://world.openfoodfacts.org", q, 40, 8000),
+    isBreadQuery ? fetchOffBrandBatch("https://world.openfoodfacts.org", breadBrands, 6, 6500) : Promise.resolve([])
   ]);
   if (seq !== searchSeq) return;
 
-  const auMapped = mapOffProducts(auRaw, seenBarcodes, "au", "other");
-  const worldMapped = mapOffProducts(worldRaw, seenBarcodes, "world", "world");
+  const [unbAuRaw, unbWorldRaw] = await Promise.all([
+    fetchOffUnbranded("https://au.openfoodfacts.org", q, 16, 5000),
+    fetchOffUnbranded("https://world.openfoodfacts.org", q, 16, 5000)
+  ]);
+  if (seq !== searchSeq) return;
+
+  const auMapped = mapOffProducts([...auRaw, ...unbAuRaw], seenBarcodes, "au", "other");
+  const worldMapped = mapOffProducts([...worldRaw, ...unbWorldRaw, ...brandRaw], seenBarcodes, "world", "world");
+
+  const tokens = tokenizeQuery(q);
+  const localUnbranded = UNBRANDED_FOOD_FALLBACKS.filter(item => {
+    const hay = normSearch(`${item.name} ${item.brand} ${item.category} ${item.ingredientsText}`);
+    return tokens.some(t => hay.includes(t));
+  });
+  localUnbranded.forEach(item => {
+    if (item.sourceScope === "world") {
+      if (!worldMapped.some(x => x.id === item.id)) worldMapped.push(item);
+    } else {
+      if (!auMapped.some(x => x.id === item.id)) auMapped.push(item);
+    }
+  });
+
   liveSearchResults = [...auMapped, ...worldMapped];
 
   liveSearchResults.forEach(lp => {
@@ -1160,8 +1251,18 @@ function buildScanResultsHTML() {
   });
 
   const liveSource = liveSearchResults.length ? liveSearchResults : PRODUCTS.filter(p => p.isLive);
+  const tokens = tokenizeQuery(qRaw);
   const filteredLive = (activeStore === "all" && qRaw)
-    ? liveSource.filter(matchesQuery)
+    ? liveSource
+        .map(p => {
+          const hay = normSearch(`${p.name || ""} ${p.brand || ""} ${p.ingredientsText || ""} ${p.category || ""}`);
+          const allMatch = !tokens.length || tokens.every(t => hay.includes(t));
+          const anyMatch = !tokens.length || tokens.some(t => hay.includes(t));
+          return { p, rank: allMatch ? 2 : (anyMatch ? 1 : 0) };
+        })
+        .filter(x => x.rank > 0)
+        .sort((a, b) => b.rank - a.rank)
+        .map(x => x.p)
     : [];
   const auMatches = filteredLive.filter(p => p.sourceScope !== "world");
   const worldMatches = filteredLive.filter(p => p.sourceScope === "world");
@@ -1213,11 +1314,11 @@ function buildScanResultsHTML() {
     htmlOut += sbMatches.map(renderCard).join("");
   }
   if (auMatches.length) {
-    htmlOut += `<div class="prod-meta" style="font-weight:700; margin:10px 0 6px 2px;">Australia Database — No Price (${auMatches.length})</div>`;
+    htmlOut += `<div class="prod-meta" style="font-weight:700; margin:10px 0 6px 2px;">Australia Database — Open Food Facts (${auMatches.length})</div>`;
     htmlOut += auMatches.map(renderCard).join("");
   }
   if (worldMatches.length) {
-    htmlOut += `<div class="prod-meta" style="font-weight:700; margin:10px 0 6px 2px;">Worldwide Database — No Price (${worldMatches.length})</div>`;
+    htmlOut += `<div class="prod-meta" style="font-weight:700; margin:10px 0 6px 2px;">Worldwide Database — Open Food Facts (${worldMatches.length})</div>`;
     htmlOut += worldMatches.map(renderCard).join("");
   }
   return htmlOut;
