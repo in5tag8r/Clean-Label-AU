@@ -1,5 +1,3 @@
-index_6.html
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -628,17 +626,116 @@ let liveSearchStatus = "";
 let liveSearchResults = [];
 let searchSeq = 0;
 
+function tokenizeQuery(q) {
+  return normSearch(q)
+    .split(/[^a-z0-9]+/)
+    .map(t => t.trim())
+    .filter(t => t.length >= 2);
+}
+
+function matchesTokenQuery(haystack, q) {
+  const tokens = tokenizeQuery(q);
+  if (!tokens.length) return true;
+  const h = normSearch(haystack);
+  return tokens.every(tok => h.includes(tok));
+}
+
+function extractOffBrand(op) {
+  const candidates = [
+    op && op.brands,
+    op && op.brands_tags && op.brands_tags[0],
+    op && op.brand_owner
+  ];
+  for (const c of candidates) {
+    if (!c) continue;
+    const cleaned = String(c).split(",")[0].replace(/^en:/i, "").replace(/-/g, " ").trim();
+    if (cleaned) return cleaned;
+  }
+  return "Unbranded / Store";
+}
+
+function mapOffProducts(rawList, seenBarcodes, sourceTag, storeKey) {
+  return (rawList || [])
+    .map(op => {
+      const name = (op && (op.product_name || op.product_name_en || op.generic_name)) ? String(op.product_name || op.product_name_en || op.generic_name).trim() : "";
+      const code = op && op.code ? String(op.code).trim() : "";
+      return { op, name, code };
+    })
+    .filter(({ name, code }) => {
+      if (!name) return false;
+      const key = code.toLowerCase();
+      if (key && seenBarcodes.has(key)) return false;
+      if (key) seenBarcodes.add(key);
+      return true;
+    })
+    .map(({ op, name, code }) => {
+      const s = scoreOffProduct(op);
+      const nut = op.nutriments || {};
+      const hasKcal = nut["energy-kcal_100g"] != null;
+      const brand = extractOffBrand(op);
+      return {
+        id: `${sourceTag}-${code || Math.random().toString(36).slice(2)}`,
+        barcode: code,
+        name,
+        brand,
+        store: storeKey,
+        category: sourceTag === "world" ? "Global DB" : "External AU DB",
+        price_aud: null,
+        unit_price: null,
+        ingredientsText: op.ingredients_text_en || op.ingredients_text || "",
+        score: s.score,
+        macros100g: hasKcal ? {
+          kcal: Math.round(Number(nut["energy-kcal_100g"]) || 0),
+          protein: +(Number(nut.proteins_100g) || 0).toFixed(1),
+          carbs: +(Number(nut.carbohydrates_100g) || 0).toFixed(1),
+          fat: +(Number(nut.fat_100g) || 0).toFixed(1),
+          fibre: +(Number(nut.fiber_100g) || 0).toFixed(1)
+        } : null,
+        additives: s.additives,
+        origins: [],
+        watchouts: [],
+        swapIds: [],
+        isLive: true,
+        sourceScope: sourceTag
+      };
+    });
+}
+
+async function fetchOffSearch(baseHost, q, pageSize, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const url = `${baseHost}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=${pageSize}&fields=code,product_name,product_name_en,generic_name,brands,brands_tags,brand_owner,ingredients_text_en,ingredients_text,nutriments,additives_tags,nova_group`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { "User-Agent": "ClearLabelAU/1.0" }
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data.products) ? data.products : [];
+  } catch (_) {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function searchSupabaseProducts(q, storeKey = state.store) {
   if (!sb) return [];
   const activeKey = normalizeStoreKey(storeKey);
   try {
-    let query = sb.from("products").select("*").limit(40);
+    let query = sb.from("products").select("*").limit(60);
     if (activeKey !== "all") {
       query = query.eq("store", activeKey);
     }
-    const clean = (q || "").replace(/[%,()]/g, " ").trim();
-    if (clean) {
-      query = query.or(`name.ilike.%${clean}%,brand.ilike.%${clean}%,ingredients.ilike.%${clean}%,barcode.ilike.%${clean}%`);
+    const tokens = tokenizeQuery(q);
+    if (tokens.length) {
+      const clauses = tokens.flatMap(t => [
+        `name.ilike.%${t}%`,
+        `brand.ilike.%${t}%`,
+        `ingredients.ilike.%${t}%`
+      ]);
+      query = query.or(clauses.join(","));
     }
     const { data, error } = await query;
     if (error || !data) return [];
@@ -648,7 +745,9 @@ async function searchSupabaseProducts(q, storeKey = state.store) {
       if (idx >= 0) PRODUCTS[idx] = m;
       else PRODUCTS.unshift(m);
     });
-    return mapped;
+    return tokens.length
+      ? mapped.filter(m => matchesTokenQuery(`${m.name} ${m.brand} ${m.ingredientsText || ""} ${m.barcode || ""}`, q))
+      : mapped;
   } catch (e) {
     return [];
   }
@@ -663,7 +762,7 @@ async function runLiveSearchAU() {
   const activeStore = normalizeStoreKey(state.store);
 
   liveSearchStatus = q
-    ? `Searching ${storeLabel(activeStore)} in Supabase...`
+    ? `Searching ${storeLabel(activeStore)}, AU & global databases...`
     : `Loading ${storeLabel(activeStore)} products from Supabase...`;
   const el = document.getElementById("scan-results");
   if (el) el.innerHTML = buildScanResultsHTML();
@@ -672,6 +771,7 @@ async function runLiveSearchAU() {
   if (seq !== searchSeq) return;
 
   if (activeStore !== "all" || !q) {
+    liveSearchResults = [];
     liveSearchStatus = sbMatches.length
       ? `${sbMatches.length} ${storeLabel(activeStore)} product(s) from Supabase.`
       : `No ${storeLabel(activeStore)} matches in Supabase${q ? ` for "${q}"` : ""}.`;
@@ -679,64 +779,28 @@ async function runLiveSearchAU() {
     return;
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
-  try {
-    const offUrl = `https://au.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=12`;
-    const res = await fetch(offUrl, {
-      signal: controller.signal,
-      headers: { "User-Agent": "ClearLabelAU/1.0" }
-    });
-    if (seq !== searchSeq) return;
-    if (res.ok) {
-      const data = await res.json();
-      const seen = new Set(sbMatches.map(r => (r.barcode || "").toLowerCase()).filter(Boolean));
-      liveSearchResults = (data.products || [])
-        .filter(op => op && op.product_name && (!op.code || !seen.has(String(op.code).toLowerCase())))
-        .map(op => {
-          const s = scoreOffProduct(op);
-          const nut = op.nutriments || {};
-          const hasKcal = nut["energy-kcal_100g"] != null;
-          return {
-            id: "off-" + (op.code || Math.random().toString(36).slice(2)),
-            barcode: op.code || "",
-            name: op.product_name,
-            brand: (op.brands || "AU Database").split(",")[0].trim(),
-            store: "other",
-            category: "External AU DB",
-            price_aud: null,
-            unit_price: null,
-            ingredientsText: op.ingredients_text_en || op.ingredients_text || "",
-            score: s.score,
-            macros100g: hasKcal ? {
-              kcal: Math.round(Number(nut["energy-kcal_100g"]) || 0),
-              protein: +(Number(nut.proteins_100g) || 0).toFixed(1),
-              carbs: +(Number(nut.carbohydrates_100g) || 0).toFixed(1),
-              fat: +(Number(nut.fat_100g) || 0).toFixed(1),
-              fibre: +(Number(nut.fiber_100g) || 0).toFixed(1)
-            } : null,
-            additives: s.additives,
-            origins: [],
-            watchouts: [],
-            swapIds: [],
-            isLive: true
-          };
-        });
-      liveSearchResults.forEach(lp => {
-        if (!PRODUCTS.find(x => x.id === lp.id)) PRODUCTS.push(lp);
-      });
-    }
-  } catch (_) {
-    if (seq !== searchSeq) return;
-    liveSearchStatus = `${sbMatches.length} Supabase match(es) (AU database timed out—use store buttons above).`;
-    if (el) el.innerHTML = buildScanResultsHTML();
-    return;
-  } finally {
-    clearTimeout(timer);
-  }
-
+  const seenBarcodes = new Set(sbMatches.map(r => (r.barcode || "").toLowerCase()).filter(Boolean));
+  const [auRaw, worldRaw] = await Promise.all([
+    fetchOffSearch("https://au.openfoodfacts.org", q, 16, 6500),
+    fetchOffSearch("https://world.openfoodfacts.org", q, 16, 6500)
+  ]);
   if (seq !== searchSeq) return;
-  liveSearchStatus = `${sbMatches.length} Supabase match(es) + ${liveSearchResults.length} AU database item(s) for "${q}".`;
+
+  const auMapped = mapOffProducts(auRaw, seenBarcodes, "au", "other");
+  const worldMapped = mapOffProducts(worldRaw, seenBarcodes, "world", "world");
+  liveSearchResults = [...auMapped, ...worldMapped];
+
+  liveSearchResults.forEach(lp => {
+    const idx = PRODUCTS.findIndex(x => x.id === lp.id);
+    if (idx >= 0) PRODUCTS[idx] = lp;
+    else PRODUCTS.push(lp);
+  });
+
+  if (!auMapped.length && !worldMapped.length) {
+    liveSearchStatus = `${sbMatches.length} Supabase match(es) (AU & global databases timed out or returned 0—use store buttons above).`;
+  } else {
+    liveSearchStatus = `${sbMatches.length} Supabase · ${auMapped.length} AU DB · ${worldMapped.length} Global DB for "${q}".`;
+  }
   if (el) el.innerHTML = buildScanResultsHTML();
 }
 
@@ -1080,13 +1144,12 @@ let autoSearchTimer = null;
 
 function buildScanResultsHTML() {
   const qRaw = state.query.trim();
-  const q = normSearch(qRaw);
   const activeStore = normalizeStoreKey(state.store);
 
   const matchesQuery = (p) => {
-    if (!q) return true;
-    const hay = normSearch(`${p.name} ${p.brand} ${p.ingredientsText || ""} ${p.barcode || ""}`);
-    return hay.includes(q);
+    if (!qRaw) return true;
+    const hay = `${p.name || ""} ${p.brand || ""} ${p.ingredientsText || ""} ${p.barcode || ""}`;
+    return matchesTokenQuery(hay, qRaw);
   };
 
   const sbMatches = PRODUCTS.filter(p => {
@@ -1096,21 +1159,27 @@ function buildScanResultsHTML() {
     return matchesQuery(p);
   });
 
-  const liveMatches = (activeStore === "all" && q)
-    ? liveSearchResults.filter(matchesQuery)
+  const liveSource = liveSearchResults.length ? liveSearchResults : PRODUCTS.filter(p => p.isLive);
+  const filteredLive = (activeStore === "all" && qRaw)
+    ? liveSource.filter(matchesQuery)
     : [];
+  const auMatches = filteredLive.filter(p => p.sourceScope !== "world");
+  const worldMatches = filteredLive.filter(p => p.sourceScope === "world");
 
   const renderCard = (p) => {
     const pStore = normalizeStoreKey(p.store);
     const flagCount = Array.isArray(p.flagged_ingredients) ? p.flagged_ingredients.length : 0;
     const priceText = formatPriceBadge(p);
+    const brandName = (p.brand && String(p.brand).trim()) ? String(p.brand).trim() : "Unbranded / Store";
+    const safeBrandAttr = brandName.replace(/'/g, "").replace(/"/g, "&quot;");
+    const scopeBadge = p.sourceScope === "world" ? `<span class="badge badge-muted">Global DB</span>` : (p.isLive ? `<span class="badge badge-muted">AU DB</span>` : `<span class="badge badge-muted">${storeLabel(pStore)}</span>`);
     return `
       <div class="prod-card" onclick="openProduct('${p.id}');">
         <div class="row">
           <div style="flex:1; min-width:0;">
             <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-              <span class="brand-pill" onclick="openBrandModal('${p.brand.replace(/'/g,"")}', event)">${p.brand} ⓘ</span>
-              <span class="badge badge-muted">${storeLabel(pStore)}</span>
+              <span class="brand-pill" onclick="openBrandModal('${safeBrandAttr}', event)">${brandName} ⓘ</span>
+              ${scopeBadge}
               ${p.ingredientsText ? `<span class="badge badge-good">Ingredients</span>` : `<span class="badge badge-warn">No ingredients</span>`}
               ${flagCount ? `<span class="badge badge-bad">${flagCount} flag${flagCount>1?'s':''}</span>` : ``}
             </div>
@@ -1132,7 +1201,7 @@ function buildScanResultsHTML() {
   if (liveSearchStatus) htmlOut += `<div class="prod-meta" style="margin:0 0 8px 2px;">${liveSearchStatus}</div>`;
   if (qRaw) htmlOut += buildStoreSearchButtonsHTML(qRaw);
 
-  if (!sbMatches.length && !liveMatches.length) {
+  if (!sbMatches.length && !auMatches.length && !worldMatches.length) {
     return htmlOut + `<div class="card" style="text-align:center;">
       <div class="prod-meta" style="margin-bottom:8px;">No matching items in ${storeLabel(activeStore)}.</div>
       <button class="btn btn-primary" onclick="runLiveSearchAU()">Search Again</button>
@@ -1143,9 +1212,13 @@ function buildScanResultsHTML() {
     htmlOut += `<div class="prod-meta" style="font-weight:700; margin:6px 0 6px 2px;">Supabase Catalog (${sbMatches.length})</div>`;
     htmlOut += sbMatches.map(renderCard).join("");
   }
-  if (liveMatches.length) {
-    htmlOut += `<div class="prod-meta" style="font-weight:700; margin:10px 0 6px 2px;">Other AU Database Items — No Price (${liveMatches.length})</div>`;
-    htmlOut += liveMatches.map(renderCard).join("");
+  if (auMatches.length) {
+    htmlOut += `<div class="prod-meta" style="font-weight:700; margin:10px 0 6px 2px;">Australia Database — No Price (${auMatches.length})</div>`;
+    htmlOut += auMatches.map(renderCard).join("");
+  }
+  if (worldMatches.length) {
+    htmlOut += `<div class="prod-meta" style="font-weight:700; margin:10px 0 6px 2px;">Worldwide Database — No Price (${worldMatches.length})</div>`;
+    htmlOut += worldMatches.map(renderCard).join("");
   }
   return htmlOut;
 }
@@ -1605,5 +1678,3 @@ if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App
 </script>
 </body>
 </html>
-
-Displaying index_6.html.
